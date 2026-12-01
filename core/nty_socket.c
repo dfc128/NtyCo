@@ -416,19 +416,22 @@ ssize_t recv(int fd, void *buf, size_t len, int flags) {
 		return recv_f(fd, buf, len, flags);
 	}
 
-	struct pollfd fds;
-	fds.fd = fd;
-	fds.events = POLLIN | POLLERR | POLLHUP;
-
-	nty_poll_inner(&fds, 1, 1);
-
+	/* 先直接试一次：数据已就绪（单连接串行 / 高并发唤醒）时，
+	 * 省掉 epoll_ctl(ADD+DEL) + RB 树 + 一次 yield/resume 的整笔协程税 */
 	int ret = recv_f(fd, buf, len, flags);
-	if (ret < 0) {
-		//if (errno == EAGAIN) return ret;
-		if (errno == ECONNRESET) return -1;
-		//printf("recv error : %d, ret : %d\n", errno, ret);
-		
+	if (ret >= 0) return ret;
+
+	if (errno == EAGAIN || errno == EWOULDBLOCK) {
+		/* 没数据才让出等可读，唤醒后再读一次 */
+		struct pollfd fds;
+		fds.fd = fd;
+		fds.events = POLLIN | POLLERR | POLLHUP;
+
+		nty_poll_inner(&fds, 1, 1);
+
+		ret = recv_f(fd, buf, len, flags);
 	}
+	if (ret < 0 && errno == ECONNRESET) return -1;
 	return ret;
 }
 
